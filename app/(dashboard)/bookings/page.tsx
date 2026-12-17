@@ -12,6 +12,8 @@ import { getBookings, createBooking, updateBookingStatus, deleteBooking, getTabl
 import type { Booking, Table as TableType } from "@/types/snook";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { useBusy } from "@/lib/use-busy";
 import { format } from "date-fns";
 
 export default function BookingsPage() {
@@ -20,6 +22,7 @@ export default function BookingsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [startDate, setStartDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [endDate, setEndDate] = useState(() => format(new Date(Date.now() + 7 * 86400000), "yyyy-MM-dd"));
+  const [busy, run] = useBusy();
   const [form, setForm] = useState({ tableId: "", customerName: "", customerPhone: "", bookingDate: format(new Date(), "yyyy-MM-dd"), startTime: "10:00", endTime: "12:00", note: "" });
 
   const load = () =>
@@ -28,14 +31,15 @@ export default function BookingsPage() {
         setBookings(b || []);
         setTables(t || []);
       })
-      .catch(() => toast.error("โหลดไม่สำเร็จ"));
+      .catch((err: unknown) => toast.error(apiErrorMessage(err, "โหลดไม่สำเร็จ")));
 
   useEffect(() => { load(); }, [startDate, endDate]);
 
-  const handleCreate = async () => {
+  const handleCreate = () => run(async () => {
     if (!form.tableId) { toast.error("กรุณาเลือกโต๊ะ"); return; }
     if (!form.customerName.trim()) { toast.error("กรุณากรอกชื่อลูกค้า"); return; }
     if (!form.bookingDate) { toast.error("กรุณาเลือกวันที่จอง"); return; }
+    if (!form.startTime || !form.endTime) { toast.error("กรุณาเลือกเวลาเริ่มและสิ้นสุด"); return; }
     try {
       await createBooking(form);
       toast.success("สร้างการจองแล้ว");
@@ -43,21 +47,21 @@ export default function BookingsPage() {
       setForm({ tableId: "", customerName: "", customerPhone: "", bookingDate: format(new Date(), "yyyy-MM-dd"), startTime: "10:00", endTime: "12:00", note: "" });
       load();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || "สร้างไม่สำเร็จ");
+      toast.error(apiErrorMessage(err, "สร้างไม่สำเร็จ"));
     }
-  };
+  });
 
   const handleStatus = async (id: string, status: string) => {
     try {
       await updateBookingStatus(id, status);
       toast.success("อัปเดตสถานะแล้ว");
       load();
-    } catch { toast.error("อัปเดตไม่สำเร็จ"); }
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "อัปเดตไม่สำเร็จ")); }
   };
 
   const handleDelete = async (id: string) => {
     if (!confirm("ลบการจอง?")) return;
-    try { await deleteBooking(id); toast.success("ลบแล้ว"); load(); } catch { toast.error("ไม่สำเร็จ"); }
+    try { await deleteBooking(id); toast.success("ลบแล้ว"); load(); } catch (err: unknown) { toast.error(apiErrorMessage(err, "ลบไม่สำเร็จ")); }
   };
 
   const statusColor = (s: string) => {
@@ -88,7 +92,7 @@ export default function BookingsPage() {
                 <div className="space-y-2"><Label>สิ้นสุด</Label><Input type="time" value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} /></div>
               </div>
               <div className="space-y-2"><Label>หมายเหตุ</Label><Input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></div>
-              <Button className="w-full" onClick={handleCreate}>บันทึก</Button>
+              <Button className="w-full" onClick={handleCreate} disabled={busy}>บันทึก</Button>
             </div>
           </DialogContent>
         </Dialog>

@@ -12,13 +12,22 @@ import { getPromotions, createPromotion, updatePromotion, deletePromotion } from
 import type { Promotion } from "@/types/snook";
 import { Plus, Trash2, Edit } from "lucide-react";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { promotionProblem } from "@/lib/form-problems";
+import { getUserRole } from "@/lib/auth";
+import { canManage } from "@/lib/role";
+import { useBusy } from "@/lib/use-busy";
 import { fmt } from "@/lib/utils";
+
+const EMPTY_FORM = { name: "", description: "", type: "FREE_HOURS", playHours: 0, freeHours: 0, discountPct: 0, discountAmt: 0, tableTypes: [] as string[], startDate: "", endDate: "", status: "ACTIVE" };
 
 export default function PromotionsPage() {
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editPromo, setEditPromo] = useState<Promotion | null>(null);
-  const [form, setForm] = useState({ name: "", description: "", type: "FREE_HOURS", playHours: 0, freeHours: 0, discountPct: 0, discountAmt: 0, tableTypes: [] as string[], startDate: "", endDate: "", status: "ACTIVE" });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [busy, run] = useBusy();
+  const manages = canManage(getUserRole());
   const TABLE_TYPES = ["STANDARD", "VIP", "PREMIUM"];
   const toggleTableType = (t: string) => {
     setForm((prev) => ({
@@ -30,29 +39,31 @@ export default function PromotionsPage() {
   const load = () =>
     getPromotions()
       .then((p) => setPromotions(p || []))
-      .catch(() => toast.error("โหลดไม่สำเร็จ"));
+      .catch((err: unknown) => toast.error(apiErrorMessage(err, "โหลดไม่สำเร็จ")));
 
   useEffect(() => { load(); }, []);
 
-  const handleSave = async () => {
+  const handleSave = () => run(async () => {
+    const problem = promotionProblem(form);
+    if (problem) { toast.error(problem); return; }
     try {
       if (editPromo) { await updatePromotion(editPromo.id, form); toast.success("อัปเดตแล้ว"); }
       else { await createPromotion(form); toast.success("สร้างแล้ว"); }
-      setDialogOpen(false); setEditPromo(null); load();
-    } catch { toast.error("ไม่สำเร็จ"); }
-  };
+      setDialogOpen(false); setEditPromo(null); setForm(EMPTY_FORM); load();
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "บันทึกไม่สำเร็จ")); }
+  });
 
   const handleDelete = async (id: string) => {
     if (!confirm("ลบ?")) return;
-    try { await deletePromotion(id); toast.success("ลบแล้ว"); load(); } catch { toast.error("ไม่สำเร็จ"); }
+    try { await deletePromotion(id); toast.success("ลบแล้ว"); load(); } catch (err: unknown) { toast.error(apiErrorMessage(err, "ลบไม่สำเร็จ")); }
   };
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">โปรโมชั่น</h1>
-        <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) setEditPromo(null); }}>
-          <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มโปรโมชั่น</Button></DialogTrigger>
+        <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) { setEditPromo(null); setForm(EMPTY_FORM); } }}>
+          {manages && <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มโปรโมชั่น</Button></DialogTrigger>}
           <DialogContent>
             <DialogHeader><DialogTitle>{editPromo ? "แก้ไข" : "เพิ่ม"}โปรโมชั่น</DialogTitle></DialogHeader>
             <div className="space-y-3 max-h-[70vh] overflow-y-auto">
@@ -93,7 +104,7 @@ export default function PromotionsPage() {
                 <div className="space-y-1"><Label>วันเริ่ม</Label><Input type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} /></div>
                 <div className="space-y-1"><Label>วันสิ้นสุด</Label><Input type="date" value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></div>
               </div>
-              <Button className="w-full" onClick={handleSave}>บันทึก</Button>
+              <Button className="w-full" onClick={handleSave} disabled={busy}>บันทึก</Button>
             </div>
           </DialogContent>
         </Dialog>
@@ -118,14 +129,14 @@ export default function PromotionsPage() {
                 <TableCell className="text-sm">{p.startDate?.slice(0, 10)} - {p.endDate?.slice(0, 10)}</TableCell>
                 <TableCell><Badge variant={p.status === "ACTIVE" ? "default" : "secondary"}>{p.status}</Badge></TableCell>
                 <TableCell>
-                  <div className="flex gap-1">
+                  {manages && <div className="flex gap-1">
                     <Button size="sm" variant="ghost" onClick={() => {
                       setEditPromo(p);
                       setForm({ name: p.name, description: p.description, type: p.type, playHours: p.playHours, freeHours: p.freeHours, discountPct: p.discountPct, discountAmt: p.discountAmt, tableTypes: p.tableTypes || [], startDate: p.startDate?.slice(0, 10), endDate: p.endDate?.slice(0, 10), status: p.status });
                       setDialogOpen(true);
                     }}><Edit className="h-3 w-3" /></Button>
                     <Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDelete(p.id)}><Trash2 className="h-3 w-3" /></Button>
-                  </div>
+                  </div>}
                 </TableCell>
               </TableRow>
             ))}

@@ -6,25 +6,31 @@ import { getDashboardSummary, getDailyChart, getDashboardLowStock } from "@/lib/
 import type { SessionSummary, SessionDailyChart, LowStockMenuItem } from "@/types/snook";
 import { BarChart3, DollarSign, Clock, UtensilsCrossed, AlertTriangle } from "lucide-react";
 import { format } from "date-fns";
+import { apiErrorMessage } from "@/lib/api-error";
 import { fmt } from "@/lib/utils";
+import { toast } from "sonner";
+
+const CHART_DAYS_SHOWN = 10;
 
 export default function DashboardPage() {
-  const [summary, setSummary] = useState<SessionSummary>({ totalSessions: 0, totalRevenue: 0, totalTable: 0, totalFood: 0 });
-  const [chart, setChart] = useState<SessionDailyChart[]>([]);
-  const [lowStock, setLowStock] = useState<LowStockMenuItem[]>([]);
+  const [summary, setSummary] = useState<SessionSummary | null>(null);
+  const [chart, setChart] = useState<SessionDailyChart[] | null>(null);
+  const [lowStock, setLowStock] = useState<LowStockMenuItem[] | null>(null);
   const today = format(new Date(), "yyyy-MM-dd");
 
   useEffect(() => {
-    getDashboardSummary(today, today).then((r) => setSummary(r || { totalSessions: 0, totalRevenue: 0, totalTable: 0, totalFood: 0 })).catch(() => {});
-    getDailyChart(format(new Date(Date.now() - 30 * 86400000), "yyyy-MM-dd"), today).then((r) => setChart(r || [])).catch(() => {});
-    getDashboardLowStock(10).then((r) => setLowStock(r || [])).catch(() => {});
+    // What failed to load stays a dash: zero revenue or "enough stock" would be a claim.
+    const failed = (err: unknown) => { toast.error(apiErrorMessage(err, "โหลดแดชบอร์ดไม่สำเร็จ"), { id: "dashboard-load" }); };
+    getDashboardSummary(today, today).then(setSummary).catch(failed);
+    getDailyChart(format(new Date(Date.now() - 30 * 86400000), "yyyy-MM-dd"), today).then((r) => setChart(r || [])).catch(failed);
+    getDashboardLowStock(10).then((r) => setLowStock(r || [])).catch(failed);
   }, [today]);
 
   const cards = [
-    { title: "เซสชันวันนี้", value: summary.totalSessions, icon: BarChart3, color: "text-blue-600" },
-    { title: "รายได้วันนี้", value: `${fmt(summary.totalRevenue)}`, icon: DollarSign, color: "text-green-600" },
-    { title: "ค่าโต๊ะ", value: `${fmt(summary.totalTable)}`, icon: Clock, color: "text-purple-600" },
-    { title: "ยอดอาหาร", value: `${fmt(summary.totalFood)}`, icon: UtensilsCrossed, color: "text-orange-600" },
+    { title: "เซสชันวันนี้", value: summary?.totalSessions ?? "-", icon: BarChart3, color: "text-blue-600" },
+    { title: "รายได้วันนี้", value: summary ? fmt(summary.totalRevenue) : "-", icon: DollarSign, color: "text-green-600" },
+    { title: "ค่าโต๊ะ", value: summary ? fmt(summary.totalTable) : "-", icon: Clock, color: "text-purple-600" },
+    { title: "ยอดอาหาร", value: summary ? fmt(summary.totalFood) : "-", icon: UtensilsCrossed, color: "text-orange-600" },
   ];
 
   return (
@@ -47,14 +53,16 @@ export default function DashboardPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">รายได้รายวัน (30 วันล่าสุด)</CardTitle>
+            <CardTitle className="text-base">รายได้รายวัน ({CHART_DAYS_SHOWN} วันล่าสุดที่มีรายได้)</CardTitle>
           </CardHeader>
           <CardContent>
-            {chart.length === 0 ? (
+            {!chart ? (
+              <p className="text-sm text-muted-foreground">-</p>
+            ) : chart.length === 0 ? (
               <p className="text-sm text-muted-foreground">ไม่มีข้อมูล</p>
             ) : (
               <div className="space-y-2">
-                {chart.slice(-10).map((d) => (
+                {chart.slice(-CHART_DAYS_SHOWN).map((d) => (
                   <div key={d.date} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{d.date}</span>
                     <span className="font-medium">{fmt(d.totalRevenue)} ({d.totalSessions} เซสชัน)</span>
@@ -73,7 +81,9 @@ export default function DashboardPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {lowStock.length === 0 ? (
+            {!lowStock ? (
+              <p className="text-sm text-muted-foreground">-</p>
+            ) : lowStock.length === 0 ? (
               <p className="text-sm text-muted-foreground">สินค้าทุกรายการเพียงพอ</p>
             ) : (
               <div className="space-y-2">

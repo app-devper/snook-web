@@ -55,7 +55,7 @@ branch.
 
 ## 4. Build
 
-This repo has **no test runner** (no vitest/jest/Playwright), so there is no test-first step. Keep logic in plain functions/hooks so tests can be added later, and prove the change in the running app (stage 5).
+Test first with vitest: logic lives in plain functions under `lib/` with a `*.test.ts` beside each (`npm test`, run in Asia/Bangkok). Pages have no tests, so prove those in the running app (stage 5).
 
 Commit in small conventional commits: `feat(scope): …`, `fix(scope): …`,
 `refactor(scope): …`, `test(scope): …`, `chore(scope): …`.
@@ -65,6 +65,7 @@ Commit in small conventional commits: `feat(scope): …`, `fix(scope): …`,
 ```bash
 npm ci          # only if package-lock.json changed
 npm run lint
+npm test
 npm run build
 ```
 

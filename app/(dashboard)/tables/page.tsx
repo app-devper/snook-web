@@ -9,11 +9,20 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { getTables, createTable, updateTable, deleteTable, openTable, getActiveSession, closeTable, pauseTable, resumeTable } from "@/lib/snook-api";
+import { getTables, createTable, updateTable, deleteTable, openTable, getActiveSession, pauseTable, resumeTable } from "@/lib/snook-api";
 import type { Table, TableSession } from "@/types/snook";
 import { Plus, Play, Pause, Square, Timer, Trash2, Edit, DollarSign } from "lucide-react";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { getUserRole } from "@/lib/auth";
+import { clock, playedMinutes, tableChargeFor } from "@/lib/bill";
+import { tableProblem } from "@/lib/form-problems";
+import { canManage } from "@/lib/role";
+import { useBusy } from "@/lib/use-busy";
 import { fmt } from "@/lib/utils";
+
+const REFRESH_MS = 30_000;
+const EMPTY_FORM = { name: "", type: "STANDARD", ratePerHour: 0, description: "" };
 
 export default function TablesPage() {
   const router = useRouter();
@@ -21,39 +30,51 @@ export default function TablesPage() {
   const [sessions, setSessions] = useState<Record<string, TableSession | null>>({});
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editTable, setEditTable] = useState<Table | null>(null);
-  const [form, setForm] = useState({ name: "", type: "STANDARD", ratePerHour: 0, description: "" });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [now, setNow] = useState(() => Date.now());
+  const [busy, run] = useBusy();
+  const manages = canManage(getUserRole());
 
   const load = useCallback(() => {
     const fetchTablesWithSessions = async () => {
       const t = await getTables();
-      const sessMap: Record<string, TableSession | null> = {};
-      for (const tb of t || []) {
-        if (tb.status === "IN_USE") {
-          try {
-            sessMap[tb.id] = await getActiveSession(tb.id);
-          } catch {
-            sessMap[tb.id] = null;
-          }
-        }
-      }
-      return { tables: t || [], sessMap };
+      const inUse = (t || []).filter((tb) => tb.status === "IN_USE");
+      const found = await Promise.all(
+        inUse.map(async (tb) => [tb.id, await getActiveSession(tb.id).catch(() => null)] as const),
+      );
+      return { tables: t || [], sessMap: Object.fromEntries(found) };
     };
     return fetchTablesWithSessions()
       .then(({ tables: t, sessMap }) => {
         setTables(t);
         setSessions(sessMap);
+        setNow(Date.now());
       })
-      .catch(() => toast.error("โหลดข้อมูลไม่สำเร็จ"));
+      .catch((err: unknown) => toast.error(apiErrorMessage(err, "โหลดข้อมูลไม่สำเร็จ"), { id: "tables-load" }));
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
-    const interval = setInterval(load, 30000);
+    const interval = setInterval(load, REFRESH_MS);
     return () => clearInterval(interval);
   }, [load]);
 
-  const handleSave = async () => {
+  /** Runs one action; says why when it is refused. */
+  const act = (work: () => Promise<unknown>, done: string, failed: string) =>
+    run(async () => {
+      try {
+        await work();
+        toast.success(done);
+      } catch (err: unknown) {
+        toast.error(apiErrorMessage(err, failed));
+      }
+      await load();
+    });
+
+  const handleSave = () => run(async () => {
+    const problem = tableProblem(form);
+    if (problem) { toast.error(problem); return; }
     try {
       if (editTable) {
         await updateTable(editTable.id, form);
@@ -64,63 +85,20 @@ export default function TablesPage() {
       }
       setDialogOpen(false);
       setEditTable(null);
-      setForm({ name: "", type: "STANDARD", ratePerHour: 0, description: "" });
-      load();
-    } catch {
-      toast.error("บันทึกไม่สำเร็จ");
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!confirm("ลบโต๊ะนี้?")) return;
-    try {
-      await deleteTable(id);
-      toast.success("ลบโต๊ะแล้ว");
-      load();
-    } catch {
-      toast.error("ลบไม่สำเร็จ");
-    }
-  };
-
-  const handleOpen = async (tableId: string) => {
-    try {
-      await openTable(tableId);
-      toast.success("เปิดโต๊ะแล้ว");
+      setForm(EMPTY_FORM);
       load();
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { error?: string } } })?.response?.data?.error || "เปิดโต๊ะไม่สำเร็จ");
+      toast.error(apiErrorMessage(err, "บันทึกไม่สำเร็จ"));
     }
-  };
+  });
 
-  const handleClose = async (sessionId: string) => {
-    try {
-      await closeTable(sessionId);
-      toast.success("ปิดโต๊ะแล้ว");
-      load();
-    } catch {
-      toast.error("ปิดโต๊ะไม่สำเร็จ");
-    }
+  const handleDelete = (id: string) => {
+    if (!confirm("ลบโต๊ะนี้?")) return;
+    act(() => deleteTable(id), "ลบโต๊ะแล้ว", "ลบไม่สำเร็จ");
   };
-
-  const handlePause = async (sessionId: string) => {
-    try {
-      await pauseTable(sessionId);
-      toast.success("พักโต๊ะแล้ว");
-      load();
-    } catch {
-      toast.error("พักไม่สำเร็จ");
-    }
-  };
-
-  const handleResume = async (sessionId: string) => {
-    try {
-      await resumeTable(sessionId);
-      toast.success("เล่นต่อแล้ว");
-      load();
-    } catch {
-      toast.error("เล่นต่อไม่สำเร็จ");
-    }
-  };
+  const handleOpen = (tableId: string) => act(() => openTable(tableId), "เปิดโต๊ะแล้ว", "เปิดโต๊ะไม่สำเร็จ");
+  const handlePause = (sessionId: string) => act(() => pauseTable(sessionId), "พักโต๊ะแล้ว", "พักไม่สำเร็จ");
+  const handleResume = (sessionId: string) => act(() => resumeTable(sessionId), "เล่นต่อแล้ว", "เล่นต่อไม่สำเร็จ");
 
   const statusColor = (status: string) => {
     switch (status) {
@@ -135,10 +113,12 @@ export default function TablesPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">โต๊ะ</h1>
-        <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) { setEditTable(null); setForm({ name: "", type: "STANDARD", ratePerHour: 0, description: "" }); } }}>
-          <DialogTrigger asChild>
-            <Button><Plus className="mr-2 h-4 w-4" />เพิ่มโต๊ะ</Button>
-          </DialogTrigger>
+        <Dialog open={dialogOpen} onOpenChange={(o) => { setDialogOpen(o); if (!o) { setEditTable(null); setForm(EMPTY_FORM); } }}>
+          {manages && (
+            <DialogTrigger asChild>
+              <Button><Plus className="mr-2 h-4 w-4" />เพิ่มโต๊ะ</Button>
+            </DialogTrigger>
+          )}
           <DialogContent>
             <DialogHeader><DialogTitle>{editTable ? "แก้ไขโต๊ะ" : "โต๊ะใหม่"}</DialogTitle></DialogHeader>
             <div className="space-y-4">
@@ -165,7 +145,7 @@ export default function TablesPage() {
                 <Label>รายละเอียด</Label>
                 <Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <Button className="w-full" onClick={handleSave}>บันทึก</Button>
+              <Button className="w-full" onClick={handleSave} disabled={busy}>บันทึก</Button>
             </div>
           </DialogContent>
         </Dialog>
@@ -185,19 +165,16 @@ export default function TablesPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 {session && (() => {
-                  const now = session.status === "PAUSED" && session.pausedAt ? new Date(session.pausedAt).getTime() : Date.now();
-                  const totalMins = Math.max(0, (now - new Date(session.startTime).getTime()) / 60000 - (session.totalPausedMins || 0));
-                  const billable = Math.max(60, totalMins);
-                  const charge = Math.round(Math.ceil(billable / 60) * t.ratePerHour * 100) / 100;
+                  const played = playedMinutes(session, now);
                   return (
                     <div className="rounded-md bg-muted p-2 text-sm space-y-1">
                       <div className="flex items-center gap-1 text-muted-foreground">
                         <Timer className="h-3 w-3" />
-                        {Math.floor(totalMins / 60)}:{String(Math.floor(totalMins % 60)).padStart(2, "0")}{session.status === "PAUSED" ? " (Paused)" : ""}
+                        {clock(played)}
                       </div>
                       <div className="flex items-center gap-1 font-medium">
                         <DollarSign className="h-3 w-3" />
-                        ~{fmt(charge)}
+                        ~{fmt(tableChargeFor(played, session.ratePerHour))}
                       </div>
                       {session.status === "PAUSED" && <Badge variant="outline" className="mt-1">พัก</Badge>}
                     </div>
@@ -205,13 +182,13 @@ export default function TablesPage() {
                 })()}
                 <div className="flex gap-2 flex-wrap">
                   {t.status === "AVAILABLE" && (
-                    <Button size="sm" onClick={() => handleOpen(t.id)}>
+                    <Button size="sm" onClick={() => handleOpen(t.id)} disabled={busy}>
                       <Play className="mr-1 h-3 w-3" />เปิด
                     </Button>
                   )}
                   {session && session.status === "ACTIVE" && (
                     <>
-                      <Button size="sm" variant="outline" onClick={() => handlePause(session.id)}>
+                      <Button size="sm" variant="outline" onClick={() => handlePause(session.id)} disabled={busy}>
                         <Pause className="mr-1 h-3 w-3" />พัก
                       </Button>
                       <Button size="sm" variant="destructive" onClick={() => router.push(`/tables/detail?id=${t.id}`)}>
@@ -221,7 +198,7 @@ export default function TablesPage() {
                   )}
                   {session && session.status === "PAUSED" && (
                     <>
-                      <Button size="sm" variant="outline" onClick={() => handleResume(session.id)}>
+                      <Button size="sm" variant="outline" onClick={() => handleResume(session.id)} disabled={busy}>
                         <Play className="mr-1 h-3 w-3" />เล่นต่อ
                       </Button>
                       <Button size="sm" variant="destructive" onClick={() => router.push(`/tables/detail?id=${t.id}`)}>
@@ -229,11 +206,11 @@ export default function TablesPage() {
                       </Button>
                     </>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => { setEditTable(t); setForm({ name: t.name, type: t.type, ratePerHour: t.ratePerHour, description: t.description }); setDialogOpen(true); }}>
+                  {manages && <Button size="sm" variant="ghost" aria-label="แก้ไขโต๊ะ" onClick={() => { setEditTable(t); setForm({ name: t.name, type: t.type, ratePerHour: t.ratePerHour, description: t.description }); setDialogOpen(true); }}>
                     <Edit className="h-3 w-3" />
-                  </Button>
-                  {t.status !== "IN_USE" && (
-                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDelete(t.id)}>
+                  </Button>}
+                  {manages && t.status !== "IN_USE" && (
+                    <Button size="sm" variant="ghost" aria-label="ลบโต๊ะ" className="text-destructive" onClick={() => handleDelete(t.id)}>
                       <Trash2 className="h-3 w-3" />
                     </Button>
                   )}
