@@ -10,6 +10,8 @@ import { getRevenueReport, getTables } from "@/lib/snook-api";
 import type { RevenueReport, Table as TableType } from "@/types/snook";
 import { Search, DollarSign, TrendingUp, TrendingDown, BarChart3 } from "lucide-react";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { localDateTime } from "@/lib/local-time";
 import { format, startOfMonth, endOfMonth, subMonths, startOfWeek, endOfWeek } from "date-fns";
 import { fmt } from "@/lib/utils";
 
@@ -54,15 +56,14 @@ export default function ReportsPage() {
     try {
       const r = await getRevenueReport(startDate, endDate);
       setReport(r);
-    } catch { toast.error("โหลดรายงานไม่สำเร็จ"); }
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "โหลดรายงานไม่สำเร็จ")); }
     setLoading(false);
   };
 
-  const filteredSessions = report?.sessions?.filter((s) => {
-    if (s.status !== "CLOSED") return false;
-    if (filterTable && s.tableName !== filterTable) return false;
-    return true;
-  }) || [];
+  // The report's income counts closed Sessions only, so everything shown beside it does too.
+  const closedSessions = (report?.sessions || []).filter((s) => s.status === "CLOSED");
+  const filteredSessions = closedSessions.filter((s) => !filterTable || s.tableName === filterTable);
+  const totalDiscount = report ? Math.max(0, report.totalTableCharge + report.totalFoodIncome - report.totalIncome) : 0;
 
   const filteredIncome = filteredSessions.reduce((s, ses) => s + ses.grandTotal, 0);
   const filteredTableCharge = filteredSessions.reduce((s, ses) => s + ses.tableCharge, 0);
@@ -95,7 +96,7 @@ export default function ReportsPage() {
             <Card><CardHeader className="flex flex-row items-center justify-between pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">รายได้รวม</CardTitle><DollarSign className="h-4 w-4 text-green-600" /></CardHeader><CardContent><p className="text-2xl font-bold text-green-600">{fmt(report.totalIncome)}</p></CardContent></Card>
             <Card><CardHeader className="flex flex-row items-center justify-between pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">รายจ่ายรวม</CardTitle><TrendingDown className="h-4 w-4 text-red-600" /></CardHeader><CardContent><p className="text-2xl font-bold text-red-600">{fmt(report.totalExpense)}</p></CardContent></Card>
             <Card><CardHeader className="flex flex-row items-center justify-between pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">กำไรสุทธิ</CardTitle><TrendingUp className="h-4 w-4 text-blue-600" /></CardHeader><CardContent><p className={`text-2xl font-bold ${report.netProfit >= 0 ? "text-green-600" : "text-red-600"}`}>{fmt(report.netProfit)}</p></CardContent></Card>
-            <Card><CardHeader className="flex flex-row items-center justify-between pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">เซสชัน</CardTitle><BarChart3 className="h-4 w-4 text-purple-600" /></CardHeader><CardContent><p className="text-2xl font-bold">{report.totalSessions}</p></CardContent></Card>
+            <Card><CardHeader className="flex flex-row items-center justify-between pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">เซสชัน</CardTitle><BarChart3 className="h-4 w-4 text-purple-600" /></CardHeader><CardContent><p className="text-2xl font-bold">{closedSessions.length}</p></CardContent></Card>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-3">
@@ -105,6 +106,7 @@ export default function ReportsPage() {
               <CardContent className="space-y-2 text-sm">
                 <div className="flex justify-between"><span>ค่าโต๊ะ</span><span className="font-medium">{fmt(report.totalTableCharge)}</span></div>
                 <div className="flex justify-between"><span>ยอดอาหาร</span><span className="font-medium">{fmt(report.totalFoodIncome)}</span></div>
+                <div className="flex justify-between"><span>ส่วนลดและโปรโมชั่น</span><span className="font-medium">-{fmt(totalDiscount)}</span></div>
               </CardContent>
             </Card>
 
@@ -156,7 +158,7 @@ export default function ReportsPage() {
                     {filteredSessions.map((s) => (
                       <TableRow key={s.id}>
                         <TableCell className="font-medium">{s.tableName}</TableCell>
-                        <TableCell className="text-sm">{s.startTime?.slice(0, 16).replace("T", " ")}</TableCell>
+                        <TableCell className="text-sm">{localDateTime(s.startTime)}</TableCell>
                         <TableCell>{Math.round(s.durationMins)}m</TableCell>
                         <TableCell className="text-right">{fmt(s.tableCharge)}</TableCell>
                         <TableCell className="text-right">{fmt(s.foodTotal)}</TableCell>

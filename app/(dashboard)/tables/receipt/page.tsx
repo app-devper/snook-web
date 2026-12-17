@@ -2,40 +2,47 @@
 
 import { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { getTableSessionById, getSetting } from "@/lib/snook-api";
+import { getPromotionById, getTableSessionById, getSetting } from "@/lib/snook-api";
+import { apiErrorMessage } from "@/lib/api-error";
+import { readAppliedPromotion } from "@/lib/applied-promotion";
+import { Button } from "@/components/ui/button";
+import { billOf, type Bill } from "@/lib/bill";
+import { localDateTime } from "@/lib/local-time";
 import type { TableSessionDetail, Setting } from "@/types/snook";
 import { fmt } from "@/lib/utils";
 
 function ReceiptContent() {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("sessionId");
-  const [session, setSession] = useState<TableSessionDetail | null>(null);
+  const [loaded, setLoaded] = useState<{ session: TableSessionDetail; bill: Bill } | null>(null);
+  const [error, setError] = useState("");
   const [setting, setSetting] = useState<Setting>({ companyName: "", companyAddress: "", companyPhone: "", companyTaxId: "", receiptFooter: "", promptPayId: "" });
-  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     if (!sessionId) return;
-    Promise.all([
-      getTableSessionById(sessionId),
-      getSetting(),
-    ]).then(([s, st]) => {
-      setSession(s);
-      if (st) setSetting(st);
-      setReady(true);
-    }).catch(() => {});
+    const read = async () => {
+      const [session, hall] = await Promise.all([getTableSessionById(sessionId), getSetting()]);
+      const promotion = session.status === "CLOSED" ? null : await readAppliedPromotion(getPromotionById, session.promotionId);
+      if (hall) setSetting(hall);
+      setLoaded({ session, bill: billOf(session, promotion, Date.now()) });
+    };
+    read().catch((err: unknown) => setError(apiErrorMessage(err, "โหลดใบเสร็จไม่สำเร็จ")));
   }, [sessionId]);
 
   useEffect(() => {
-    if (ready && session) {
-      setTimeout(() => window.print(), 500);
-    }
-  }, [ready, session]);
+    if (!loaded) return;
+    const timer = setTimeout(() => window.print(), 500);
+    return () => clearTimeout(timer);
+  }, [loaded]);
 
-  if (!session) return <div className="p-8 text-center">กำลังโหลด...</div>;
+  if (!sessionId) return <div className="p-8 text-center">ไม่ได้เลือกบิล</div>;
+  if (error) return <div role="alert" className="space-y-3 p-8 text-center"><p>{error}</p><Button onClick={() => window.location.reload()}>ลองใหม่</Button></div>;
+  if (!loaded) return <div className="p-8 text-center">กำลังโหลด...</div>;
 
+  const { session, bill } = loaded;
+  const isOpen = session.status !== "CLOSED";
   const orders = session.orders || [];
   const payments = session.payments || [];
-  const foodTotal = orders.reduce((s, o) => s + o.total, 0);
 
   return (
     <div className="mx-auto max-w-[80mm] p-4 font-mono text-xs print:p-0">
@@ -51,6 +58,7 @@ function ReceiptContent() {
         {setting.companyAddress && <p>{setting.companyAddress}</p>}
         {setting.companyPhone && <p>โทร: {setting.companyPhone}</p>}
         {setting.companyTaxId && <p>เลขประจำตัวผู้เสียภาษี: {setting.companyTaxId}</p>}
+        {isOpen && <p className="mt-1 font-bold">ใบแจ้งยอด (ยังไม่ปิดโต๊ะ)</p>}
       </div>
 
       <div className="my-2 border-t border-dashed border-black" />
@@ -58,9 +66,9 @@ function ReceiptContent() {
       <div className="space-y-0.5">
         <div className="flex justify-between"><span>โต๊ะ:</span><span className="font-bold">{session.tableName}</span></div>
         <div className="flex justify-between"><span>ประเภท:</span><span>{session.tableType}</span></div>
-        <div className="flex justify-between"><span>เริ่ม:</span><span>{session.startTime?.slice(0, 16).replace("T", " ")}</span></div>
-        {session.endTime && <div className="flex justify-between"><span>สิ้นสุด:</span><span>{session.endTime?.slice(0, 16).replace("T", " ")}</span></div>}
-        <div className="flex justify-between"><span>ระยะเวลา:</span><span>{Math.round(session.durationMins)} นาที</span></div>
+        <div className="flex justify-between"><span>เริ่ม:</span><span>{localDateTime(session.startTime)}</span></div>
+        {session.endTime && <div className="flex justify-between"><span>สิ้นสุด:</span><span>{localDateTime(session.endTime)}</span></div>}
+        <div className="flex justify-between"><span>ระยะเวลา:</span><span>{Math.round(bill.playedMins)} นาที</span></div>
         <div className="flex justify-between"><span>อัตรา:</span><span>{session.ratePerHour}/ชม.</span></div>
       </div>
 
@@ -68,7 +76,7 @@ function ReceiptContent() {
 
       <div className="flex justify-between font-bold">
         <span>ค่าโต๊ะ</span>
-        <span>{fmt(session.tableCharge)}</span>
+        <span>{fmt(bill.tableCharge)}</span>
       </div>
 
       {orders.length > 0 && (
@@ -83,7 +91,7 @@ function ReceiptContent() {
           ))}
           <div className="flex justify-between font-bold">
             <span>ยอดอาหาร</span>
-            <span>{fmt(foodTotal)}</span>
+            <span>{fmt(bill.foodTotal)}</span>
           </div>
         </>
       )}
@@ -91,12 +99,12 @@ function ReceiptContent() {
       <div className="my-2 border-t border-dashed border-black" />
 
       <div className="space-y-0.5">
-        <div className="flex justify-between"><span>รวมย่อย</span><span>{fmt(session.tableCharge + foodTotal)}</span></div>
-        {session.promotionDiscount > 0 && <div className="flex justify-between"><span>โปรโมชั่น ({session.promotionName})</span><span>-{fmt(session.promotionDiscount)}</span></div>}
-        {session.discount > 0 && <div className="flex justify-between"><span>ส่วนลด</span><span>-{fmt(session.discount)}</span></div>}
+        <div className="flex justify-between"><span>รวมย่อย</span><span>{fmt(bill.tableCharge + bill.foodTotal)}</span></div>
+        {bill.promotionDiscount > 0 && <div className="flex justify-between"><span>โปรโมชั่น ({session.promotionName})</span><span>-{fmt(bill.promotionDiscount)}</span></div>}
+        {bill.discount > 0 && <div className="flex justify-between"><span>ส่วนลด</span><span>-{fmt(bill.discount)}</span></div>}
         <div className="flex justify-between text-sm font-bold">
           <span>ยอดรวม</span>
-          <span>{fmt(session.grandTotal)}</span>
+          <span>{fmt(bill.grandTotal)}</span>
         </div>
       </div>
 
@@ -110,6 +118,7 @@ function ReceiptContent() {
               <span>{fmt(p.amount)}</span>
             </div>
           ))}
+          {bill.remaining > 0 && <div className="flex justify-between font-bold"><span>คงเหลือ</span><span>{fmt(bill.remaining)}</span></div>}
         </>
       )}
 

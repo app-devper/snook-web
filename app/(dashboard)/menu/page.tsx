@@ -9,11 +9,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getMenuCategories, createMenuCategory, deleteMenuCategory, getMenuItems, createMenuItem, updateMenuItem, deleteMenuItem } from "@/lib/snook-api";
+import { getMenuCategories, createMenuCategory, deleteMenuCategory, getMenuItems, getMenuItemById, createMenuItem, updateMenuItem, deleteMenuItem } from "@/lib/snook-api";
 import type { MenuCategory, MenuItem } from "@/types/snook";
 import { Plus, Trash2, Edit } from "lucide-react";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { menuItemProblem } from "@/lib/form-problems";
+import { getUserRole } from "@/lib/auth";
+import { canManage } from "@/lib/role";
+import { useBusy } from "@/lib/use-busy";
 import { fmt } from "@/lib/utils";
+
+const EMPTY_ITEM = { name: "", category: "", price: 0, costPrice: 0, quantity: 0, unit: "", status: "ACTIVE", imageUrl: "" };
 
 export default function MenuPage() {
   const [categories, setCategories] = useState<MenuCategory[]>([]);
@@ -22,37 +29,52 @@ export default function MenuPage() {
   const [itemDialog, setItemDialog] = useState(false);
   const [editItem, setEditItem] = useState<MenuItem | null>(null);
   const [catForm, setCatForm] = useState({ name: "", sortOrder: 0 });
-  const [itemForm, setItemForm] = useState({ name: "", category: "", price: 0, costPrice: 0, quantity: 0, unit: "", status: "ACTIVE", imageUrl: "" });
+  const [itemForm, setItemForm] = useState(EMPTY_ITEM);
+  const [busy, run] = useBusy();
+  const manages = canManage(getUserRole());
   const [filterCat, setFilterCat] = useState("");
 
   const load = () =>
     Promise.all([getMenuCategories(), getMenuItems(filterCat)]).then(([cats, its]) => {
       setCategories(cats || []);
       setItems(its || []);
-    });
+    }).catch((err: unknown) => toast.error(apiErrorMessage(err, "โหลดเมนูไม่สำเร็จ")));
 
   useEffect(() => { load(); }, [filterCat]);
 
-  const handleCreateCat = async () => {
-    try { await createMenuCategory(catForm); toast.success("สร้างหมวดหมู่แล้ว"); setCatDialog(false); setCatForm({ name: "", sortOrder: 0 }); load(); } catch { toast.error("ไม่สำเร็จ"); }
-  };
+  const handleCreateCat = () => run(async () => {
+    if (!catForm.name.trim()) { toast.error("กรุณากรอกชื่อหมวดหมู่"); return; }
+    try { await createMenuCategory(catForm); toast.success("สร้างหมวดหมู่แล้ว"); setCatDialog(false); setCatForm({ name: "", sortOrder: 0 }); load(); } catch (err: unknown) { toast.error(apiErrorMessage(err, "สร้างหมวดหมู่ไม่สำเร็จ")); }
+  });
 
   const handleDeleteCat = async (id: string) => {
     if (!confirm("ลบหมวดหมู่?")) return;
-    try { await deleteMenuCategory(id); toast.success("ลบแล้ว"); load(); } catch { toast.error("ไม่สำเร็จ"); }
+    try { await deleteMenuCategory(id); toast.success("ลบแล้ว"); load(); } catch (err: unknown) { toast.error(apiErrorMessage(err, "ลบไม่สำเร็จ")); }
   };
 
-  const handleSaveItem = async () => {
+  // Saving sends the stock count back, so the form starts from the count now, not when the page opened.
+  const handleEditItem = (id: string) => run(async () => {
+    try {
+      const i = await getMenuItemById(id);
+      setEditItem(i);
+      setItemForm({ name: i.name, category: i.category, price: i.price, costPrice: i.costPrice, quantity: i.quantity, unit: i.unit, status: i.status, imageUrl: i.imageUrl });
+      setItemDialog(true);
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "โหลดรายการไม่สำเร็จ")); }
+  });
+
+  const handleSaveItem = () => run(async () => {
+    const problem = menuItemProblem(itemForm);
+    if (problem) { toast.error(problem); return; }
     try {
       if (editItem) { await updateMenuItem(editItem.id, itemForm); toast.success("อัปเดตแล้ว"); }
       else { await createMenuItem(itemForm); toast.success("สร้างแล้ว"); }
-      setItemDialog(false); setEditItem(null); setItemForm({ name: "", category: "", price: 0, costPrice: 0, quantity: 0, unit: "", status: "ACTIVE", imageUrl: "" }); load();
-    } catch { toast.error("ไม่สำเร็จ"); }
-  };
+      setItemDialog(false); setEditItem(null); setItemForm(EMPTY_ITEM); load();
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "บันทึกไม่สำเร็จ")); }
+  });
 
   const handleDeleteItem = async (id: string) => {
     if (!confirm("ลบรายการ?")) return;
-    try { await deleteMenuItem(id); toast.success("ลบแล้ว"); load(); } catch { toast.error("ไม่สำเร็จ"); }
+    try { await deleteMenuItem(id); toast.success("ลบแล้ว"); load(); } catch (err: unknown) { toast.error(apiErrorMessage(err, "ลบไม่สำเร็จ")); }
   };
 
   return (
@@ -70,8 +92,8 @@ export default function MenuPage() {
                 {categories.map((c) => <SelectItem key={c.id} value={c.name}>{c.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Dialog open={itemDialog} onOpenChange={(o) => { setItemDialog(o); if (!o) setEditItem(null); }}>
-              <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มรายการ</Button></DialogTrigger>
+            <Dialog open={itemDialog} onOpenChange={(o) => { setItemDialog(o); if (!o) { setEditItem(null); setItemForm(EMPTY_ITEM); } }}>
+              {manages && <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มรายการ</Button></DialogTrigger>}
               <DialogContent>
                 <DialogHeader><DialogTitle>{editItem ? "แก้ไขรายการ" : "รายการใหม่"}</DialogTitle></DialogHeader>
                 <div className="space-y-3">
@@ -91,7 +113,7 @@ export default function MenuPage() {
                     <div className="space-y-1"><Label>จำนวน</Label><Input type="number" value={itemForm.quantity} onChange={(e) => setItemForm({ ...itemForm, quantity: Number(e.target.value) })} /></div>
                     <div className="space-y-1"><Label>หน่วย</Label><Input value={itemForm.unit} onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })} /></div>
                   </div>
-                  <Button className="w-full" onClick={handleSaveItem}>บันทึก</Button>
+                  <Button className="w-full" onClick={handleSaveItem} disabled={busy}>บันทึก</Button>
                 </div>
               </DialogContent>
             </Dialog>
@@ -108,10 +130,10 @@ export default function MenuPage() {
                     <TableCell>{i.quantity} {i.unit}</TableCell>
                     <TableCell><Badge variant={i.status === "ACTIVE" ? "default" : "secondary"}>{i.status}</Badge></TableCell>
                     <TableCell>
-                      <div className="flex gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => { setEditItem(i); setItemForm({ name: i.name, category: i.category, price: i.price, costPrice: i.costPrice, quantity: i.quantity, unit: i.unit, status: i.status, imageUrl: i.imageUrl }); setItemDialog(true); }}><Edit className="h-3 w-3" /></Button>
+                      {manages && <div className="flex gap-1">
+                        <Button size="sm" variant="ghost" aria-label="แก้ไขรายการ" disabled={busy} onClick={() => handleEditItem(i.id)}><Edit className="h-3 w-3" /></Button>
                         <Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDeleteItem(i.id)}><Trash2 className="h-3 w-3" /></Button>
-                      </div>
+                      </div>}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -125,13 +147,13 @@ export default function MenuPage() {
           <div className="flex items-center justify-between">
             <span />
             <Dialog open={catDialog} onOpenChange={setCatDialog}>
-              <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มหมวดหมู่</Button></DialogTrigger>
+              {manages && <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />เพิ่มหมวดหมู่</Button></DialogTrigger>}
               <DialogContent>
                 <DialogHeader><DialogTitle>หมวดหมู่ใหม่</DialogTitle></DialogHeader>
                 <div className="space-y-3">
                   <div className="space-y-1"><Label>ชื่อ</Label><Input value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} /></div>
                   <div className="space-y-1"><Label>ลำดับ</Label><Input type="number" value={catForm.sortOrder} onChange={(e) => setCatForm({ ...catForm, sortOrder: Number(e.target.value) })} /></div>
-                  <Button className="w-full" onClick={handleCreateCat}>บันทึก</Button>
+                  <Button className="w-full" onClick={handleCreateCat} disabled={busy}>บันทึก</Button>
                 </div>
               </DialogContent>
             </Dialog>
@@ -144,7 +166,7 @@ export default function MenuPage() {
                   <TableRow key={c.id}>
                     <TableCell className="font-medium">{c.name}</TableCell>
                     <TableCell>{c.sortOrder}</TableCell>
-                    <TableCell><Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDeleteCat(c.id)}><Trash2 className="h-3 w-3" /></Button></TableCell>
+                    <TableCell>{manages && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => handleDeleteCat(c.id)}><Trash2 className="h-3 w-3" /></Button>}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

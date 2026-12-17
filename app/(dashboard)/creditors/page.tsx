@@ -11,6 +11,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { getCreditors, getCreditorPayments, payCreditor } from "@/lib/snook-api";
 import type { Creditor, CreditorPayment } from "@/types/snook";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api-error";
+import { tabPaymentProblem } from "@/lib/form-problems";
+import { localDate } from "@/lib/local-time";
+import { useBusy } from "@/lib/use-busy";
 import { fmt } from "@/lib/utils";
 
 export default function CreditorsPage() {
@@ -19,31 +23,34 @@ export default function CreditorsPage() {
   const [payDialog, setPayDialog] = useState(false);
   const [selectedCreditor, setSelectedCreditor] = useState<Creditor | null>(null);
   const [payments, setPayments] = useState<CreditorPayment[]>([]);
+  const [busy, run] = useBusy();
   const [payForm, setPayForm] = useState({ amount: 0, type: "CASH", note: "" });
 
   const load = () =>
     getCreditors(filter)
       .then((c) => setCreditors(c || []))
-      .catch(() => toast.error("โหลดไม่สำเร็จ"));
+      .catch((err: unknown) => toast.error(apiErrorMessage(err, "โหลดไม่สำเร็จ")));
 
   useEffect(() => { load(); }, [filter]);
 
   const openPay = async (c: Creditor) => {
     setSelectedCreditor(c);
     setPayForm({ amount: c.remaining, type: "CASH", note: "" });
-    try { const p = await getCreditorPayments(c.id); setPayments(p || []); } catch { setPayments([]); }
+    try { const p = await getCreditorPayments(c.id); setPayments(p || []); } catch (err: unknown) { setPayments([]); toast.error(apiErrorMessage(err, "โหลดประวัติการชำระไม่สำเร็จ")); }
     setPayDialog(true);
   };
 
-  const handlePay = async () => {
+  const handlePay = () => run(async () => {
     if (!selectedCreditor) return;
+    const problem = tabPaymentProblem(payForm.amount, selectedCreditor.remaining);
+    if (problem) { toast.error(problem); return; }
     try {
       await payCreditor(selectedCreditor.id, payForm);
       toast.success("บันทึกการชำระแล้ว");
       setPayDialog(false);
       load();
-    } catch { toast.error("ไม่สำเร็จ"); }
-  };
+    } catch (err: unknown) { toast.error(apiErrorMessage(err, "บันทึกการชำระไม่สำเร็จ")); }
+  });
 
   return (
     <div className="space-y-6">
@@ -89,7 +96,7 @@ export default function CreditorsPage() {
                 {payments.map((p) => (
                   <div key={p.id} className="flex justify-between border-b py-1 last:border-0">
                     <span>{p.type} - {fmt(p.amount)}</span>
-                    <span className="text-muted-foreground">{p.createdDate?.slice(0, 10)}</span>
+                    <span className="text-muted-foreground">{localDate(p.createdDate)}</span>
                   </div>
                 ))}
               </div>
@@ -107,7 +114,7 @@ export default function CreditorsPage() {
               </Select>
             </div>
             <div className="space-y-2"><Label>หมายเหตุ</Label><Input value={payForm.note} onChange={(e) => setPayForm({ ...payForm, note: e.target.value })} /></div>
-            <Button className="w-full" onClick={handlePay}>บันทึกการชำระ</Button>
+            <Button className="w-full" onClick={handlePay} disabled={busy}>บันทึกการชำระ</Button>
           </div>
         </DialogContent>
       </Dialog>

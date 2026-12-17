@@ -113,8 +113,6 @@ export const payCreditor = (id: string, data: { amount: number; type: string; no
 
 // ─── Promotions ─────────────────────────────────────
 export const getPromotions = () => snookApi.get<Promotion[]>("/promotions").then((r) => r.data);
-export const getActivePromotions = (tableType?: string) =>
-  snookApi.get<Promotion[]>("/promotions/active", { params: tableType ? { tableType } : {} }).then((r) => r.data);
 export const getPromotionById = (id: string) => snookApi.get<Promotion>(`/promotions/${id}`).then((r) => r.data);
 export const createPromotion = (data: Partial<Promotion>) => snookApi.post<Promotion>("/promotions", data).then((r) => r.data);
 export const updatePromotion = (id: string, data: Partial<Promotion>) => snookApi.put(`/promotions/${id}`, data).then((r) => r.data);
